@@ -33,7 +33,7 @@ The installer SHALL verify that the target host runs Debian with `systemd` activ
 - **THEN** the installer SHALL abort before installing or modifying files and suggest specifying an alternate `--port`
 
 ### Requirement: Source Download and SHA256 Integrity Verification
-The installer SHALL download the official PostgreSQL source tarball and `.sha256` file from `ftp.postgresql.org/pub/source/v<version>/` into the cache directory, reuse a cached tarball when its SHA256 matches, and abort before extraction on any checksum mismatch.
+The installer SHALL download the official PostgreSQL source tarball and `.sha256` file from `ftp.postgresql.org/pub/source/v<version>/` into `.part` staging files inside the cache directory, reuse a cached tarball when its SHA256 matches, verify SHA256 on the `.part` files before atomically promoting them to final cache paths, and abort while cleaning `.part` files on any mismatch or interruption.
 
 #### Scenario: Valid cached tarball reused
 - **GIVEN** the target version tarball and matching `.sha256` exist in the cache directory and pass verification
@@ -41,9 +41,14 @@ The installer SHALL download the official PostgreSQL source tarball and `.sha256
 - **THEN** the installer SHALL reuse the cached archive without re-downloading
 
 #### Scenario: Checksum mismatch aborts safely
-- **GIVEN** a downloaded or cached tarball fails `sha256sum` verification
+- **GIVEN** a downloaded `.part` tarball fails `sha256sum` verification
 - **WHEN** integrity verification runs
-- **THEN** the installer SHALL exit non-zero without extracting or compiling the archive
+- **THEN** the installer SHALL exit non-zero without promoting `.part` files to the final cache paths, without extracting or compiling, and SHALL remove `.part` staging files on exit
+
+#### Scenario: Verified download commits atomically to cache
+- **GIVEN** no valid cached tarball exists for the target version
+- **WHEN** the fetch stage downloads `.part` files and SHA256 verification succeeds
+- **THEN** the installer SHALL move the `.part` files to the final tarball and `.sha256` paths with no `.part` files left behind
 
 ### Requirement: Major-Version Isolated Build and Overwrite Protection
 The installer SHALL install required Debian build dependencies via `apt-get`, inspect `$PREFIX/bin/postgres` to skip compilation when the exact version is already installed or abort without overwriting when a different version exists, otherwise build and install PostgreSQL plus `contrib` modules via Autotools and clean temporary build directories on exit unless `--keep-build-dir` is set.
@@ -59,7 +64,7 @@ The installer SHALL install required Debian build dependencies via `apt-get`, in
 - **THEN** the installer SHALL abort with an error and SHALL NOT overwrite the existing installation
 
 ### Requirement: Idempotent Cluster Initialization and Secure Authentication
-The installer SHALL ensure the `postgres` system user and group exist, skip `initdb` when `$PGDATA` is non-empty or contains `PG_VERSION`, and otherwise initialize the cluster with `peer` local auth, `scram-sha-256` host auth, `listen_addresses = 'localhost'`, and the configured port; if `PG_SUPERUSER_PASSWORD` is supplied via `--env-file`, it SHALL pass it via a `0600` temp file with `initdb --pwfile` and delete that file on exit.
+The installer SHALL ensure the `postgres` user exists, treat non-empty, `PG_VERSION`-bearing, or unreadable/untraversable `$PGDATA` directories as protected (skipping `initdb` with a warning), create fresh `$PGDATA` with traversable parent directories and `0700` mode (`peer` local, `scram-sha-256` host, `localhost`), and pass any `PG_SUPERUSER_PASSWORD` via a `0600` `--pwfile` deleted on exit.
 
 #### Scenario: Existing data directory protected from overwrite
 - **GIVEN** `$PGDATA` already exists and is non-empty or contains `PG_VERSION`
@@ -70,6 +75,16 @@ The installer SHALL ensure the `postgres` system user and group exist, skip `ini
 - **GIVEN** `--env-file` provides `PG_SUPERUSER_PASSWORD` for a fresh `$PGDATA`
 - **WHEN** `initdb` executes
 - **THEN** the installer SHALL write the password to a `0600` temp file owned by `postgres`, pass it via `--pwfile`, delete the temp file via `trap`, and never expose the password in process arguments or logs
+
+#### Scenario: Unreadable existing data directory treated as protected
+- **GIVEN** `$PGDATA` already exists on disk but lacks read or execute permission for the current user (e.g., non-root `--dry-run` against a `0700 postgres:postgres` directory)
+- **WHEN** cluster state inspection runs
+- **THEN** the installer SHALL emit a warning and treat `$PGDATA` as protected so `initdb` is skipped or not planned
+
+#### Scenario: Fresh data directory created with traversable parents under strict umask
+- **GIVEN** the current shell has a strict `umask` (such as `0077`) and `$PGDATA` parent directories do not yet exist
+- **WHEN** the installer prepares `$PGDATA` for `initdb`
+- **THEN** newly created parent directories SHALL allow traversal (`0755`) while `$PGDATA` itself SHALL be `0700` owned by `postgres`
 
 ### Requirement: Systemd Service Registration and Shell Environment Integration
 The installer SHALL register `/etc/systemd/system/postgresql-<major>.service` (`Type=notify`), preserve any existing unit file without overwriting, reload `systemd`, enable and verify the service is active, and create `/etc/profile.d/postgresql-<major>.sh` to expose `<prefix>/bin` in `PATH` if not already present.

@@ -9,6 +9,12 @@ _PG_CLUSTER_SH_LOADED=1
 is_pgdata_initialized() {
   local data_dir="$1"
   [[ -d "$data_dir" ]] || return 1
+
+  if [[ ! -r "$data_dir" || ! -x "$data_dir" ]]; then
+    log_warn "PGDATA directory exists at ${data_dir} but is not readable/traversable by current user; treating as protected (run with sudo to inspect)."
+    return 0
+  fi
+
   [[ -f "${data_dir}/PG_VERSION" ]] && return 0
 
   # Check if directory contains any entry (including hidden files)
@@ -73,6 +79,23 @@ configure_postgresql_conf() {
   fi
 }
 
+prepare_pgdata_dir() {
+  local data_dir="$1"
+  local owner="${2:-}"
+  local parent_dir
+  parent_dir="$(dirname "$data_dir")"
+
+  (
+    umask 022
+    mkdir -p "$parent_dir"
+  )
+  mkdir -p "$data_dir"
+  chmod 0700 "$data_dir"
+  if [[ -n "$owner" ]] && ((EUID == 0)); then
+    chown "${owner}:${owner}" "$data_dir"
+  fi
+}
+
 init_postgres_cluster() {
   ensure_postgres_user
 
@@ -96,9 +119,7 @@ init_postgres_cluster() {
 
   [[ -x "$initdb_bin" ]] || die "initdb binary not found at $initdb_bin"
 
-  mkdir -p "$PG_DATA_DIR"
-  chown postgres:postgres "$PG_DATA_DIR"
-  chmod 0700 "$PG_DATA_DIR"
+  prepare_pgdata_dir "$PG_DATA_DIR" "postgres"
 
   local -a init_args=(
     -D "$PG_DATA_DIR"

@@ -6,7 +6,7 @@ if [[ -n "${_PG_BUILD_SH_LOADED:-}" ]]; then
 fi
 _PG_BUILD_SH_LOADED=1
 
-PG_SOURCE_BASE_URL="https://ftp.postgresql.org/pub/source"
+PG_SOURCE_BASE_URL="${PG_SOURCE_BASE_URL:-https://ftp.postgresql.org/pub/source}"
 
 get_build_dependencies() {
   local with_llvm="${1:-0}"
@@ -136,15 +136,21 @@ fetch_and_verify_source() {
     return 0
   fi
 
-  log_info "Downloading PostgreSQL ${version} source tarball and SHA256..."
-  curl -fsSL --retry 3 --output "${tarball_path}.part" "${base_url}/${archive_name}"
-  curl -fsSL --retry 3 --output "${sha_path}.part" "${base_url}/${sha_name}"
-  mv "${tarball_path}.part" "$tarball_path"
-  mv "${sha_path}.part" "$sha_path"
+  local tarball_part="${tarball_path}.part"
+  local sha_part="${sha_path}.part"
+  register_sensitive_cleanup_path "$tarball_part"
+  register_sensitive_cleanup_path "$sha_part"
 
-  if ! verify_tarball_sha256 "$tarball_path" "$sha_path"; then
-    die "SHA256 verification failed for $tarball_path. Aborting without extraction."
+  log_info "Downloading PostgreSQL ${version} source tarball and SHA256..."
+  curl -fsSL --retry 3 --output "$tarball_part" "${base_url}/${archive_name}"
+  curl -fsSL --retry 3 --output "$sha_part" "${base_url}/${sha_name}"
+
+  if ! verify_tarball_sha256 "$tarball_part" "$sha_part"; then
+    die "SHA256 verification failed for $tarball_part. Aborting without writing to cache or extracting."
   fi
+
+  mv "$tarball_part" "$tarball_path"
+  mv "$sha_part" "$sha_path"
   log_info "SHA256 verification passed for $archive_name"
 }
 

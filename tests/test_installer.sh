@@ -335,6 +335,99 @@ test_write_file_if_absent_preserves_existing() {
   PG_DRY_RUN="$saved_dry"
 }
 
+test_fetch_and_verify_source_atomic() {
+  local remote_dir="$TEST_TMPDIR/remote_good"
+  local bad_remote_dir="$TEST_TMPDIR/remote_bad"
+  local cache_dir="$TEST_TMPDIR/fetch_cache"
+  mkdir -p "${remote_dir}/v17.12" "${bad_remote_dir}/v17.99" "$cache_dir"
+
+  printf 'valid-pg-source-archive\n' >"${remote_dir}/v17.12/postgresql-17.12.tar.bz2"
+  (
+    cd "${remote_dir}/v17.12"
+    sha256sum "postgresql-17.12.tar.bz2" >"postgresql-17.12.tar.bz2.sha256"
+  )
+
+  local saved_dry="$PG_DRY_RUN"
+  local saved_url="$PG_SOURCE_BASE_URL"
+  PG_DRY_RUN=0
+  PG_SOURCE_BASE_URL="file://${remote_dir}"
+
+  fetch_and_verify_source "17.12" "$cache_dir" >/dev/null
+  if [[ -f "${cache_dir}/postgresql-17.12.tar.bz2" && -f "${cache_dir}/postgresql-17.12.tar.bz2.sha256" ]]; then
+    pass_test "atomic download promotes verified tarball and sha256 to cache"
+  else
+    fail_test "atomic download promotes verified tarball and sha256 to cache" "missing final cache files"
+  fi
+  if [[ ! -e "${cache_dir}/postgresql-17.12.tar.bz2.part" && ! -e "${cache_dir}/postgresql-17.12.tar.bz2.sha256.part" ]]; then
+    pass_test "no .part staging files remain after successful commit"
+  else
+    fail_test "no .part staging files remain after successful commit" "leftover .part files found"
+  fi
+
+  # Delete remote source to prove second call reuses cache without downloading
+  rm -rf "${remote_dir}/v17.12"
+  if fetch_and_verify_source "17.12" "$cache_dir" >/dev/null 2>&1; then
+    pass_test "subsequent fetch reuses verified cache without network"
+  else
+    fail_test "subsequent fetch reuses verified cache without network" "cache reuse failed"
+  fi
+
+  # Bad checksum scenario in a subshell with cleanup_on_exit trap & KEEP_BUILD_DIR=1
+  printf 'corrupt-archive-bytes\n' >"${bad_remote_dir}/v17.99/postgresql-17.99.tar.bz2"
+  printf '0000000000000000000000000000000000000000000000000000000000000000  postgresql-17.99.tar.bz2\n' >"${bad_remote_dir}/v17.99/postgresql-17.99.tar.bz2.sha256"
+
+  if (
+    trap cleanup_on_exit EXIT
+    PG_KEEP_BUILD_DIR=1
+    PG_SOURCE_BASE_URL="file://${bad_remote_dir}"
+    fetch_and_verify_source "17.99" "$cache_dir"
+  ) >/dev/null 2>&1; then
+    fail_test "checksum mismatch aborts fetch_and_verify_source" "expected non-zero exit"
+  else
+    pass_test "checksum mismatch aborts fetch_and_verify_source"
+  fi
+
+  if [[ ! -e "${cache_dir}/postgresql-17.99.tar.bz2" && ! -e "${cache_dir}/postgresql-17.99.tar.bz2.sha256" ]]; then
+    pass_test "checksum mismatch does not write final cache files"
+  else
+    fail_test "checksum mismatch does not write final cache files" "corrupt cache file created"
+  fi
+
+  if [[ ! -e "${cache_dir}/postgresql-17.99.tar.bz2.part" && ! -e "${cache_dir}/postgresql-17.99.tar.bz2.sha256.part" ]]; then
+    pass_test "cleanup_on_exit removes .part files on checksum failure"
+  else
+    fail_test "cleanup_on_exit removes .part files on checksum failure" ".part files were not cleaned up"
+  fi
+
+  PG_DRY_RUN="$saved_dry"
+  PG_SOURCE_BASE_URL="$saved_url"
+}
+
+test_pgdata_unreadable_and_strict_umask() {
+  local unreadable_dir="$TEST_TMPDIR/pgdata_unreadable"
+  mkdir -p "$unreadable_dir"
+  chmod 000 "$unreadable_dir"
+
+  local warn_out=""
+  if warn_out="$(is_pgdata_initialized "$unreadable_dir" 2>&1)"; then
+    pass_test "unreadable PGDATA directory is treated as protected"
+  else
+    fail_test "unreadable PGDATA directory is treated as protected" "returned non-zero"
+  fi
+  chmod 700 "$unreadable_dir"
+  assert_contains "$warn_out" "treating as protected" "unreadable PGDATA emits clear warning"
+
+  local strict_data="$TEST_TMPDIR/strict_root/17/data"
+  (
+    umask 077
+    prepare_pgdata_dir "$strict_data"
+  )
+
+  assert_eq "755" "$(stat -c '%a' "$TEST_TMPDIR/strict_root")" "newly created parent dir allows traversal (755) under umask 077"
+  assert_eq "755" "$(stat -c '%a' "$TEST_TMPDIR/strict_root/17")" "newly created major dir allows traversal (755) under umask 077"
+  assert_eq "700" "$(stat -c '%a' "$strict_data")" "PGDATA dir itself has strict 700 permissions"
+}
+
 test_defaults_and_scheme_a
 test_cli_precedence_over_env_and_safe_env_parsing
 test_env_rejects_unknown_key
@@ -349,6 +442,8 @@ test_secure_pwfile_and_cleanup
 test_postgresql_conf_update
 test_systemd_unit_and_profile_rendering
 test_write_file_if_absent_preserves_existing
+test_fetch_and_verify_source_atomic
+test_pgdata_unreadable_and_strict_umask
 
 printf '\nSummary: %d run, %d failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 ((TESTS_FAILED == 0))
