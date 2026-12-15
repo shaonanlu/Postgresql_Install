@@ -1,0 +1,14 @@
+# Environment files containing secrets
+.env
+.env.*
+!.env.example
+
+# Downloaded archives and checksums
+*.tar.bz2
+*.tar.gz
+*.sha256
+.cache/
+
+# Temporary build directories
+build/
+tmp/
