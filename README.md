@@ -76,11 +76,28 @@ sudo ./install-pg.sh --env-file .env
 - **既有資料目錄**：若 `$PGDATA` 非空或已包含 `PG_VERSION`，會跳過 `initdb` 以保護既有資料庫。
 - **既有設定檔**：若 `systemd` unit 或 `/etc/profile.d/` 檔案已存在，會保留原檔內容不覆蓋。
 
+## 小版本安全更新 (`update-pg.sh`)
+
+針對已透過本專案安裝的同主版本 PostgreSQL（例如 `17.12 -> 17.13`），請使用獨立的 `update-pg.sh`（`install-pg.sh` 會維持絕不覆蓋、絕不停服的保護行為）：
+
+```bash
+# 1. 先預覽更新計畫（不修改系統）
+./update-pg.sh --version 17.13 --dry-run
+
+# 2. 執行同主版本小版安全更新（預設保留舊版備份 ${PREFIX}.bak-<old>）
+sudo ./update-pg.sh --version 17.13
+
+# 3. 驗證通過後自動刪除舊版備份
+sudo ./update-pg.sh --version 17.13 --cleanup-backup
+```
+
+更新流程會先在同檔案系統暫存目錄以 `DESTDIR` 完成預編譯（**編譯期零停機**），確認成功後才短暫停服執行原子切換、執行 `ldconfig` 並啟動驗證（`systemctl is-active`、`pg_isready` 與 `SELECT version();`）；若啟動或驗證失敗將**自動回滾**至舊版目錄且全程不動 `$PGDATA`。跨主版本或降版請求會直接中止。
+
 ## 開發與測試
 
 ```bash
 # 語法檢查
-bash -n install-pg.sh lib/*.sh tests/*.sh
+bash -n install-pg.sh update-pg.sh lib/*.sh tests/*.sh
 
 # 執行純 Bash 單元測試
 ./tests/test_installer.sh

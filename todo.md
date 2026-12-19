@@ -18,5 +18,6 @@
 
 ## P3：生命週期管理與自動化驗證
 
-- [ ] 評估並實作同主版本小版安全升級旗標（如 `--allow-minor-upgrade`，僅限同 major 且新版本大於已安裝版本）：編譯新小版、停止服務、更新執行檔、重啟並驗證，全程不動 `PGDATA`（相關：`lib/build.sh`、`lib/service.sh`）。
+- [x] 實作獨立 `update-pg.sh` 執行同主版本小版安全更新（`DESTDIR` 預編譯、原子切換、連線驗證與失敗自動回滾，全程不動 `PGDATA`；相關：`update-pg.sh`、`lib/upgrade.sh`）。
+- [ ] 評估並實作跨主版本升級（`pg_upgrade`）輔助流程（含 `--check` 相容性乾跑、備份提醒與組態合併指引）。
 - [ ] 新增 GitHub Actions CI 工作流程：於每次 push / PR 自動執行 `shellcheck`、`bash -n`、`./tests/test_installer.sh`，並可選配 Debian 12 / 13 容器實測編譯與 `initdb`（相關：`.github/workflows/`）。

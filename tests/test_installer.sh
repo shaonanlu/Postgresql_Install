@@ -16,6 +16,8 @@ source "$REPO_ROOT/lib/build.sh"
 source "$REPO_ROOT/lib/cluster.sh"
 # shellcheck source=lib/service.sh
 source "$REPO_ROOT/lib/service.sh"
+# shellcheck source=lib/upgrade.sh
+source "$REPO_ROOT/lib/upgrade.sh"
 
 TESTS_RUN=0
 TESTS_FAILED=0
@@ -428,6 +430,59 @@ test_pgdata_unreadable_and_strict_umask() {
   assert_eq "700" "$(stat -c '%a' "$strict_data")" "PGDATA dir itself has strict 700 permissions"
 }
 
+test_compare_minor_upgrade_and_backup_path() {
+  assert_eq "upgrade" "$(compare_minor_upgrade "17.12" "17.13")" "17.12 -> 17.13 is upgrade"
+  assert_eq "upgrade" "$(compare_minor_upgrade "17.9" "17.10")" "17.9 -> 17.10 is numeric upgrade"
+  assert_eq "same" "$(compare_minor_upgrade "17.12" "17.12")" "17.12 -> 17.12 is same"
+  assert_eq "downgrade" "$(compare_minor_upgrade "17.12" "17.11")" "17.12 -> 17.11 is downgrade"
+  assert_eq "major_mismatch" "$(compare_minor_upgrade "17.12" "18.0")" "17.12 -> 18.0 is major_mismatch"
+  assert_eq "invalid" "$(compare_minor_upgrade "bad" "17.13")" "invalid installed version rejected"
+
+  local base_prefix="$TEST_TMPDIR/upg_pgsql/17"
+  mkdir -p "$base_prefix"
+  assert_eq "${base_prefix}.bak-17.12" "$(compute_backup_prefix "$base_prefix" "17.12" "20261219233000")" "unused backup path has no timestamp suffix"
+
+  mkdir -p "${base_prefix}.bak-17.12"
+  assert_eq "${base_prefix}.bak-17.12-20261219233000" "$(compute_backup_prefix "$base_prefix" "17.12" "20261219233000")" "existing backup path appends timestamp suffix"
+}
+
+test_atomic_swap_and_rollback() {
+  local prefix="$TEST_TMPDIR/swap_pgsql/17"
+  local staged="$TEST_TMPDIR/swap_pgsql/.staging/17"
+  local backup="${prefix}.bak-17.12"
+  local pgdata="$TEST_TMPDIR/swap_pgdata/17/data"
+
+  mkdir -p "$prefix" "$staged" "$pgdata"
+  printf '17.12\n' >"${prefix}/VERSION"
+  printf '17.13\n' >"${staged}/VERSION"
+  printf '17\n' >"${pgdata}/PG_VERSION"
+  printf 'untouched\n' >"${pgdata}/marker"
+
+  atomic_swap_prefix "$prefix" "$staged" "$backup"
+  assert_eq "17.13" "$(cat "${prefix}/VERSION")" "atomic swap installs new version in prefix"
+  assert_eq "17.12" "$(cat "${backup}/VERSION")" "atomic swap preserves old version in backup"
+  assert_eq "untouched" "$(cat "${pgdata}/marker")" "atomic swap leaves PGDATA untouched"
+
+  rollback_prefix "$prefix" "$backup"
+  assert_eq "17.12" "$(cat "${prefix}/VERSION")" "rollback restores old version in prefix"
+  if [[ -e "$backup" ]]; then
+    fail_test "rollback moves backup directory back" "backup path still exists"
+  else
+    pass_test "rollback moves backup directory back"
+  fi
+  assert_eq "untouched" "$(cat "${pgdata}/marker")" "rollback leaves PGDATA untouched"
+}
+
+test_update_cli_cleanup_backup_flag() {
+  parse_update_cli_args --version 17.13
+  resolve_update_config
+  assert_eq "0" "$PG_CLEANUP_BACKUP" "PG_CLEANUP_BACKUP defaults to 0"
+
+  parse_update_cli_args --version 17.13 --cleanup-backup
+  resolve_update_config
+  assert_eq "1" "$PG_CLEANUP_BACKUP" "--cleanup-backup sets PG_CLEANUP_BACKUP to 1"
+}
+
 test_defaults_and_scheme_a
 test_cli_precedence_over_env_and_safe_env_parsing
 test_env_rejects_unknown_key
@@ -444,6 +499,9 @@ test_systemd_unit_and_profile_rendering
 test_write_file_if_absent_preserves_existing
 test_fetch_and_verify_source_atomic
 test_pgdata_unreadable_and_strict_umask
+test_compare_minor_upgrade_and_backup_path
+test_atomic_swap_and_rollback
+test_update_cli_cleanup_backup_flag
 
 printf '\nSummary: %d run, %d failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 ((TESTS_FAILED == 0))
