@@ -8,6 +8,32 @@
 - **權限**：實際安裝需 `root` 或 `sudo` 權限（`--dry-run` 可於一般使用者權限下預覽）。
 - **支援版本**：PostgreSQL `15.x` 以上（預設為 `17.12`）。
 
+## 方案選擇：官方 PGDG APT 庫 vs 原始碼安裝
+
+PostgreSQL 官方有維護 **PGDG APT 套件庫**（`apt.postgresql.org`），在 Debian 12 / 13 上可直接透過 `apt` 安裝、進行小版更新、安裝第三方擴充（如 `postgresql-17-pgvector`、`postgresql-17-postgis-3`），並搭配 `postgresql-common` 工具（`pg_lsclusters`、`pg_ctlcluster`、`pg_upgradecluster`）管理叢集與跨主版升級：
+
+```bash
+sudo apt update
+sudo apt install -y postgresql-common
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh
+sudo apt install -y postgresql-17
+```
+
+兩種方式的實務取捨如下：
+
+| 比較面向 | 官方 PGDG APT 庫 | 本專案原始碼編譯 (`install-pg.sh` / `update-pg.sh`) |
+| :--- | :--- | :--- |
+| **安裝與更新速度** | 秒級完成，`apt upgrade` 自動追上安全修補 | 需下載並本機編譯（數分鐘） |
+| **版本控制彈性** | 預設追蹤各主版本**最新小版**（鎖定特定舊小版較不便） | 可精準指定任意官方釋出小版（如 `17.12`） |
+| **編譯客製化** | 固定官方建置參數 | 可自由調整 `./configure` 旗標（如 `--with-llvm`、套用 patch） |
+| **擴充生態** | 直接 `apt install postgresql-<ver>-<ext>` | 內含 `contrib`，第三方擴充需另行編譯 |
+| **系統整合** | 透過 `postgresql-common` 管理（`/etc/postgresql/`） | 獨立乾淨路徑（`/usr/local/pgsql/<major>`、`postgresql-<major>.service`） |
+
+**實務建議**：
+- 一般 Debian 正式／開發伺服器且無特殊編譯參數需求時，**官方 PGDG APT 庫**維護成本最低。
+- 有「鎖定特定小版、自訂編譯選項、脫離 `postgresql-common` 封裝、或內網離線建置」需求時，建議使用本專案的原始碼安裝腳本。
+- 若兩者需裝在**同一台機器**，本專案已依主版本隔離目錄與服務名稱，不會覆蓋 APT 套件，但請錯開監聽埠號（例如本專案改用 `--port 5433`）。
+
 ## 快速使用
 
 ```bash
